@@ -63,10 +63,11 @@ class dnspod implements DnsInterface
     }
 
     //获取解析记录列表
-    public function getDomainRecords($PageNumber = 1, $PageSize = 20, $KeyWord = null, $SubDomain = null, $Value = null, $Type = null, $Line = null, $Status = null)
+    public function getDomainRecords($PageNumber = 1, $PageSize = 20, $KeyWord = null, $SubDomain = null, $Value = null, $Type = null, $Line = null, $Status = null, $SortField = null, $SortOrder = 'asc')
     {
         $offset = ($PageNumber - 1) * $PageSize;
-        if (!isNullOrEmpty($Status) || !isNullOrEmpty($Value)) {
+        $groupid = request()->post('groupid');
+        if (!isNullOrEmpty($Status) || !isNullOrEmpty($Value) || !empty($groupid)) {
             $action = 'DescribeRecordFilterList';
             $param = ['Domain' => $this->domain, 'Offset' => $offset, 'Limit' => $PageSize, 'RecordValue' => $Value];
             if (!isNullOrEmpty($SubDomain)) $param['SubDomain'] = $SubDomain;
@@ -78,9 +79,15 @@ class dnspod implements DnsInterface
             }
             if (!isNullOrEmpty($Type)) $param['RecordType'] = [$this->convertType($Type)];
             if (!isNullOrEmpty($Line)) $param['RecordLine'] = [$Line];
+            if (!empty($groupid)) $param['GroupId'] = [intval($groupid)];
         } else {
             $action = 'DescribeRecordList';
             $param = ['Domain' => $this->domain, 'Subdomain' => $SubDomain, 'RecordType' => $this->convertType($Type), 'RecordLineId' => $Line, 'Keyword' => $KeyWord, 'Offset' => $offset, 'Limit' => $PageSize];
+        }
+        $allowedSort = ['Name' => 'name', 'Type' => 'type', 'LineName' => 'line', 'Value' => 'value', 'UpdateTime' => 'updated_on'];
+        if ($SortField && isset($allowedSort[$SortField])) {
+            $param['SortField'] = $allowedSort[$SortField];
+            $param['SortType'] = strtolower($SortOrder) === 'desc' ? 'DESC' : 'ASC';
         }
         $data = $this->send_request($action, $param);
         if ($data) {
@@ -327,10 +334,70 @@ class dnspod implements DnsInterface
         return false;
     }
 
+    //域名别名列表
+    public function domainAliasList()
+    {
+        $action = 'DescribeDomainAliasList';
+        $param = [
+            'Domain' => $this->domain,
+        ];
+        $data = $this->send_request($action, $param);
+        if ($data) {
+            return $data['DomainAliasList'];
+        }
+        return false;
+    }
+
+    //添加域名别名
+    public function addDomainAlias($alias)
+    {
+        $action = 'CreateDomainAlias';
+        $param = [
+            'Domain' => $this->domain,
+            'DomainAlias' => $alias,
+        ];
+        $data = $this->send_request($action, $param);
+        return is_array($data);
+    }
+
+    //删除域名别名
+    public function deleteDomainAlias($id)
+    {
+        $action = 'DeleteDomainAlias';
+        $param = [
+            'Domain' => $this->domain,
+            'DomainAliasId' => $id,
+        ];
+        $data = $this->send_request($action, $param);
+        return is_array($data);
+    }
+
+    //获取解析记录分组列表
+    public function getRecordGroups()
+    {
+        $action = 'DescribeRecordGroupList';
+        $param = ['Domain' => $this->domain];
+        $data = $this->send_request($action, $param);
+        if ($data) {
+            return $data['GroupList'];
+        }
+        return false;
+    }
+
+    //将记录移动到分组
+    public function changeRecordGroup($RecordIdList, $GroupId)
+    {
+        $action = 'ModifyRecordToGroup';
+        $RecordIdList = implode('|', $RecordIdList);
+        $param = ['Domain' => $this->domain, 'GroupId' => intval($GroupId), 'RecordId' => strval($RecordIdList)];
+        $data = $this->send_request($action, $param);
+        return is_array($data);
+    }
+
     private function convertLineCode($line)
     {
         $convert_dict = ['default' => '0', 'unicom' => '10=1', 'telecom' => '10=0', 'mobile' => '10=3', 'edu' => '10=2', 'oversea' => '3=0', 'btvn' => '10=22', 'search' => '80=0', 'internal' => '7=0'];
-        if (array_key_exists($line, $convert_dict)) {
+        if ($line !== null && array_key_exists($line, $convert_dict)) {
             return $convert_dict[$line];
         }
         return $line;
@@ -339,7 +406,7 @@ class dnspod implements DnsInterface
     private function convertType($type)
     {
         $convert_dict = ['REDIRECT_URL' => '显性URL', 'FORWARD_URL' => '隐性URL'];
-        if (array_key_exists($type, $convert_dict)) {
+        if ($type !== null && array_key_exists($type, $convert_dict)) {
             return $convert_dict[$type];
         }
         return $type;
@@ -348,7 +415,7 @@ class dnspod implements DnsInterface
     private function convertTypeId($type)
     {
         $convert_dict = ['显性URL' => 'REDIRECT_URL', '隐性URL' => 'FORWARD_URL'];
-        if (array_key_exists($type, $convert_dict)) {
+        if ($type !== null && array_key_exists($type, $convert_dict)) {
             return $convert_dict[$type];
         }
         return $type;

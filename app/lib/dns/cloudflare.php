@@ -25,6 +25,27 @@ class cloudflare implements DnsInterface
         $this->auth = isset($config['auth']) ? intval($config['auth']) : (preg_match('/^[0-9a-f]+$/i', $this->ApiKey) ? 0 : 1);
     }
 
+    /**
+     * 从 Cloudflare API 返回的完整域名中提取子域名（主机记录）
+     * 兼容 Emoji/IDN 域名：Cloudflare API 返回 Punycode 格式，数据库存储 UTF-8
+     */
+    private function extractName($fullName)
+    {
+        $domainAscii = idn_to_ascii($this->domain, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46);
+        if ($domainAscii === false) $domainAscii = $this->domain;
+
+        if ($fullName === $domainAscii || $fullName === $this->domain) {
+            return '@';
+        }
+        if (str_ends_with($fullName, '.' . $domainAscii)) {
+            return substr($fullName, 0, -(strlen($domainAscii) + 1));
+        }
+        if (str_ends_with($fullName, '.' . $this->domain)) {
+            return substr($fullName, 0, -(strlen($this->domain) + 1));
+        }
+        return $fullName;
+    }
+
     public function getError()
     {
         return $this->error;
@@ -61,23 +82,29 @@ class cloudflare implements DnsInterface
     }
 
     //获取解析记录列表
-    public function getDomainRecords($PageNumber = 1, $PageSize = 20, $KeyWord = null, $SubDomain = null, $Value = null, $Type = null, $Line = null, $Status = null)
+    public function getDomainRecords($PageNumber = 1, $PageSize = 20, $KeyWord = null, $SubDomain = null, $Value = null, $Type = null, $Line = null, $Status = null, $SortField = null, $SortOrder = 'asc')
     {
         if (!isNullOrEmpty($Value)) $KeyWord = $Value;
         $param = ['type' => $Type, 'search' => $KeyWord, 'page' => $PageNumber, 'per_page' => $PageSize];
         if (!isNullOrEmpty($SubDomain)) {
-            if ($SubDomain == '@') $SubDomain = $this->domain;
-            else $SubDomain .= '.' . $this->domain;
+            $domainAscii = idn_to_ascii($this->domain, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46) ?: $this->domain;
+            if ($SubDomain == '@') $SubDomain = $domainAscii;
+            else $SubDomain .= '.' . $domainAscii;
             $param['name'] = $SubDomain;
         }
         if (!isNullOrEmpty($Line)) {
             $param['proxied'] = $Line == '1' ? 'true' : 'false';
         }
+        $allowedSort = ['Name' => 'name', 'Type' => 'type', 'LineName' => 'proxied', 'Value' => 'content'];
+        if ($SortField && isset($allowedSort[$SortField])) {
+            $param['order'] = $allowedSort[$SortField];
+            $param['direction'] = strtolower($SortOrder) === 'desc' ? 'desc' : 'asc';
+        }
         $data = $this->send_reuqest('GET', '/zones/'.$this->domainid.'/dns_records', $param);
         if ($data) {
             $list = [];
             foreach ($data['result'] as $row) {
-                $name = $this->domain == $row['name'] ? '@' : substr($row['name'], 0, -(strlen($this->domain) + 1));
+                $name = $this->extractName($row['name']);
                 $status = str_ends_with($name, '_pause') ? '0' : '1';
                 $name = $name == '__root__' ? '@' : $name;
                 $name = $status == '0' ? substr($name, 0, -6) : $name;
@@ -113,9 +140,10 @@ class cloudflare implements DnsInterface
     //获取解析记录详细信息
     public function getDomainRecordInfo($RecordId)
     {
+        if (!$this->checkRecordId($RecordId)) return false;
         $data = $this->send_reuqest('GET', '/zones/'.$this->domainid.'/dns_records/'.$RecordId);
         if ($data) {
-            $name = $this->domain == $data['result']['name'] ? '@' : substr($data['result']['name'], 0, -(strlen($this->domain) + 1));
+            $name = $this->extractName($data['result']['name']);
             $status = str_ends_with($name, '_pause') ? '0' : '1';
             $name = $status == '0' ? substr($name, 0, -6) : $name;
             $name = $name == '__root__' ? '@' : $name;
@@ -162,6 +190,7 @@ class cloudflare implements DnsInterface
             unset($param['content']);
             $param['data'] = $this->convertValue($Value, $Type);
         }
+        if (!$this->checkRecordId($RecordId)) return false;
         $data = $this->send_reuqest('PATCH', '/zones/'.$this->domainid.'/dns_records/'.$RecordId, $param);
         return is_array($data);
     }
@@ -175,6 +204,7 @@ class cloudflare implements DnsInterface
     //删除解析记录
     public function deleteDomainRecord($RecordId)
     {
+        if (!$this->checkRecordId($RecordId)) return false;
         $data = $this->send_reuqest('DELETE', '/zones/'.$this->domainid.'/dns_records/'.$RecordId);
         return is_array($data);
     }
@@ -183,6 +213,7 @@ class cloudflare implements DnsInterface
     public function setDomainRecordStatus($RecordId, $Status)
     {
         $info = $this->getDomainRecordInfo($RecordId);
+        if (!$info) return false;
         $Name = $Status == '1' ? str_replace('_pause', '', $info['Name']) : $info['Name'] . '_pause';
         // @ 作为特殊字符不能设置为解析, 故设置暂停解析的时候, 替换为 __root__
         if ($Name == '__root__') {
@@ -234,7 +265,7 @@ class cloudflare implements DnsInterface
     private function convertType($type)
     {
         $convert_dict = ['REDIRECT_URL' => 'URI', 'FORWARD_URL' => 'URI'];
-        if (array_key_exists($type, $convert_dict)) {
+        if ($type !== null && array_key_exists($type, $convert_dict)) {
             return $convert_dict[$type];
         }
         return $type;
@@ -313,6 +344,13 @@ class cloudflare implements DnsInterface
             $this->setError('返回数据解析失败');
             return false;
         }
+    }
+
+    private function checkRecordId($RecordId)
+    {
+        if (\app\lib\DnsHelper::isSafeRecordId($RecordId)) return true;
+        $this->setError('记录ID格式不正确');
+        return false;
     }
 
     private function setError($message)

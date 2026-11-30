@@ -28,13 +28,21 @@ class User extends BaseController
         $kw = input('post.kw', null, 'trim');
         $offset = input('post.offset/d');
         $limit = input('post.limit/d');
+        $sort = input('post.sortName', null, 'trim');
+        $orderDir = strtolower(input('post.sortOrder', 'desc')) === 'asc' ? 'asc' : 'desc';
 
         $select = Db::name('user');
         if (!empty($kw)) {
             $select->whereLike('id|username', $kw);
         }
         $total = $select->count();
-        $rows = $select->order('id', 'desc')->limit($offset, $limit)->select();
+        $allowedSort = ['id' => 'id', 'username' => 'username', 'level' => 'level', 'is_api' => 'is_api', 'regtime' => 'regtime', 'lasttime' => 'lasttime', 'status' => 'status'];
+        if ($sort && isset($allowedSort[$sort])) {
+            $select->order($allowedSort[$sort], $orderDir);
+        } else {
+            $select->order('id', 'desc');
+        }
+        $rows = $select->withoutField('password,totp_secret')->limit($offset, $limit)->select();
 
         return json(['total' => $total, 'rows' => $rows]);
     }
@@ -49,6 +57,7 @@ class User extends BaseController
             if (!$row) {
                 return json(['code' => -1, 'msg' => '用户不存在']);
             }
+            unset($row['password'], $row['totp_secret']);
             $row['permission'] = Db::name('permission')->where('uid', $id)->column('domain');
             return json(['code' => 0, 'data' => $row]);
         } elseif ($act == 'add') {
